@@ -1,0 +1,93 @@
+name: Video Dubbing Pipeline
+
+on:
+  workflow_dispatch:
+    inputs:
+      video_url:
+        description: "رابط الفيديو (اختياري إذا كان الفيديو مرفوعاً داخل المستودع)"
+        required: false
+        default: ""
+      target_lang:
+        description: "لغة الدبلجة المطلوبة (مثال: ar, en, es)"
+        required: true
+        default: "ar"
+      extra_args:
+        description: "وسائط إضافية لأمر التشغيل (اختياري)"
+        required: false
+        default: ""
+
+jobs:
+  dub:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies (ffmpeg, python, node)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg python3 python3-pip python3-venv nodejs npm
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install project dependencies
+        run: |
+          if [ -f "pnpm-lock.yaml" ]; then
+            corepack enable
+            corepack prepare pnpm@latest --activate
+            pnpm install --frozen-lockfile || pnpm install
+          elif [ -f "yarn.lock" ]; then
+            yarn install --frozen-lockfile || yarn install
+          elif [ -f "package-lock.json" ]; then
+            npm ci || npm install
+          fi
+
+          if [ -f "requirements.txt" ]; then
+            pip install -r requirements.txt
+          elif [ -f "pyproject.toml" ]; then
+            pip install -e . || true
+          fi
+
+      - name: Download video if URL provided
+        if: ${{ inputs.video_url != '' }}
+        run: |
+          mkdir -p work_input work_output
+          pip install -q yt-dlp
+          yt-dlp -f "bv*+ba/b" --merge-output-format mp4 -o "work_input/input_video.%(ext)s" "${{ inputs.video_url }}"
+          ls -lh work_input/
+
+      - name: Run OpenCreator dubbing
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          TARGET_LANG: ${{ inputs.target_lang }}
+        run: |
+          mkdir -p work_output
+          echo "افحص ملفات apps و docs و packages لمعرفة نقطة الدخول الدقيقة للدبلجة في هذا الإصدار:"
+          find . -maxdepth 3 -not -path '*/.*' -not -path './node_modules*'
+
+          # عدّل السطر التالي حسب CLI أو السكربت الموجود في المشروع
+          # مثال:
+          # python -m ... --input work_input/input_video.mp4 --lang "$TARGET_LANG" --output work_output ${{ inputs.extra_args }}
+
+      - name: Upload dubbed video artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dubbed-video-${{ github.run_number }}
+          path: |
+            work_output/**
+            **/*.mp4
+            **/*.mkv
+            **/*.srt
+          if-no-files-found: ignore
